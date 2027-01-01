@@ -14,7 +14,12 @@ import {
   listSavedPacks,
   saveStudyPack,
 } from '../lib/storage';
-import { fetchVideoTranscript, generateStudyPack } from '../services/lumenApi';
+import {
+  type ChannelVideoItem,
+  fetchChannelVideos,
+  fetchVideoTranscript,
+  generateStudyPack,
+} from '../services/lumenApi';
 import CreatorStudio from './CreatorStudio';
 import StudyWorkspace from './StudyWorkspace';
 
@@ -36,6 +41,66 @@ const DEMO_NOTES = {
   text: `Formula 1's 2026 regulations completely reshape the power unit around a 50/50 split between the internal combustion engine (ICE) and electrical power. The complex MGU-H is removed to lower costs and attract new manufacturers, while the MGU-K electrical output triples from 120kW to 350kW. Because electrical energy is deployed so aggressively, thermal management and energy harvesting under braking become decisive. Teams must balance battery depletion on long straights with regeneration in heavy braking zones, alongside 100% sustainable synthetic fuels.`,
 };
 
+const LUMEN_POINT_CHANNEL_ID = 'UCXGjxV_tSpTwBYcS7fm0E8A';
+
+const DEFAULT_ACTIVE_PACK: ActiveSession = {
+  videoId: 'demo-f1-2026',
+  title: DEMO_NOTES.title,
+  author: 'Lumen Point Featured',
+  thumbnail: '',
+  transcript: DEMO_NOTES.text,
+  isSaved: false,
+  pack: {
+    summary:
+      'Formula 1’s 2026 regulations overhaul the power unit into a 50/50 split between internal combustion and electric drive, tripling MGU-K output to 350kW while removing the MGU-H and mandating 100% sustainable fuels.',
+    keyTakeaways: [
+      'Equal 50/50 power split between ICE and electrical deployment.',
+      'MGU-K output triples from 120kW to 350kW for aggressive overtaking.',
+      'MGU-H is removed to cut cost and complexity for new manufacturers.',
+      'Battery harvesting under braking and thermal management become race-deciding.',
+    ],
+    mindmap: {
+      nodes: [
+        { id: 'root', label: 'F1 2026 Power Unit', category: 'core', summary: '50/50 ICE + Electric architecture with sustainable fuel.' },
+        { id: 'c1', label: '50/50 Power Split', category: 'concept', summary: 'Equal horsepower from combustion and electric motor.' },
+        { id: 'c2', label: '350kW MGU-K', category: 'concept', summary: 'Electrical output triples from 120kW to 350kW.' },
+        { id: 'c3', label: 'MGU-H Removed', category: 'concept', summary: 'Eliminates turbo heat recovery to reduce cost and complexity.' },
+        { id: 'd1', label: 'Braking Harvesting', category: 'detail', summary: 'Kinetic recovery becomes critical to avoid straight-line clipping.' },
+        { id: 'd2', label: 'Thermal Management', category: 'detail', summary: 'Higher electrical loads demand tighter cooling packaging.' },
+        { id: 'd3', label: '100% Sustainable Fuel', category: 'example', summary: 'Drop-in synthetic fuels offset combustion emissions.' },
+      ],
+      edges: [
+        { source: 'root', target: 'c1', label: 'defines' },
+        { source: 'root', target: 'c2', label: 'powers' },
+        { source: 'root', target: 'c3', label: 'simplifies' },
+        { source: 'c2', target: 'd1', label: 'requires' },
+        { source: 'c2', target: 'd2', label: 'stresses' },
+        { source: 'c1', target: 'd3', label: 'paired with' },
+      ],
+    },
+    conceptFlow: [
+      { step: 1, title: 'Remove MGU-H', explanation: 'Simplifies the turbocharger assembly to lower entry barriers for new engine makers.' },
+      { step: 2, title: 'Triple MGU-K to 350kW', explanation: 'Shifts half of total car power to the electric motor and battery store.' },
+      { step: 3, title: 'Harvest Under Braking', explanation: 'Drivers and software must aggressively recover kinetic energy in braking zones.' },
+      { step: 4, title: 'Synthetic Fuel Combustion', explanation: 'The remaining 50% ICE power runs on 100% sustainable non-fossil fuels.' },
+    ],
+    quiz: [
+      {
+        question: 'What is the new MGU-K electrical power output in F1 2026?',
+        options: ['120kW', '250kW', '350kW', '500kW'],
+        correctIndex: 2,
+        explanation: 'The MGU-K output nearly triples from 120kW to 350kW to achieve the 50/50 split.',
+      },
+      {
+        question: 'Which component was removed in the 2026 regulations to reduce complexity?',
+        options: ['Turbocharger', 'MGU-H', 'Energy Store', 'MGU-K'],
+        correctIndex: 1,
+        explanation: 'The MGU-H (Motor Generator Unit - Heat) was dropped to attract new manufacturers.',
+      },
+    ],
+  },
+};
+
 const Learn: React.FC = () => {
   const [mode, setMode] = useState<StudioMode>('learner');
   const [urlInput, setUrlInput] = useState('');
@@ -46,13 +111,14 @@ const Learn: React.FC = () => {
   const [errorMsg, setErrorMsg] = useState('');
   const [loading, setLoading] = useState(false);
 
-  const [active, setActive] = useState<ActiveSession | null>(null);
+  const [active, setActive] = useState<ActiveSession | null>(DEFAULT_ACTIVE_PACK);
   const [savedPacks, setSavedPacks] = useState<SavedStudyPack[]>([]);
+  const [channelVideos, setChannelVideos] = useState<ChannelVideoItem[]>([]);
 
   useEffect(() => {
     listSavedPacks().then((packs) => {
       setSavedPacks(packs);
-      if (packs.length > 0 && !active) {
+      if (packs.length > 0) {
         const first = packs[0];
         setActive({
           videoId: first.videoId,
@@ -65,11 +131,15 @@ const Learn: React.FC = () => {
         });
       }
     });
+
+    fetchChannelVideos(LUMEN_POINT_CHANNEL_ID)
+      .then((res) => setChannelVideos(res.videos.slice(0, 6)))
+      .catch(() => {
+        // Non-blocking: channel showcase is optional
+      });
   }, []);
 
-  const handleGenerateFromUrl = async (e?: React.FormEvent) => {
-    e?.preventDefault();
-    const input = urlInput.trim();
+  const runGeneration = async (input: string, titleOverride?: string) => {
     if (!input && !manualText.trim()) return;
 
     setErrorMsg('');
@@ -80,7 +150,7 @@ const Learn: React.FC = () => {
       const tr = await fetchVideoTranscript(
         input,
         showPasteBox ? manualText : undefined,
-        manualTitle || undefined
+        titleOverride || manualTitle || undefined
       );
 
       if (tr.needsManualTranscript && !manualText.trim()) {
@@ -111,6 +181,11 @@ const Learn: React.FC = () => {
     } finally {
       setLoading(false);
     }
+  };
+
+  const handleGenerateFromUrl = async (e?: React.FormEvent) => {
+    e?.preventDefault();
+    await runGeneration(urlInput.trim());
   };
 
   const handleRunDemo = async () => {
@@ -301,6 +376,48 @@ const Learn: React.FC = () => {
               </div>
             )}
           </form>
+
+          {/* Lumen Point Channel Showcase */}
+          {channelVideos.length > 0 && (
+            <div className="space-y-3">
+              <div className="flex items-center justify-between">
+                <h3 className="text-sm font-semibold uppercase tracking-wider text-[#683B2B]/75">
+                  Lumen Point Channel · Click any video to visualize
+                </h3>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+                {channelVideos.map((v) => (
+                  <button
+                    key={v.videoId}
+                    type="button"
+                    disabled={loading}
+                    onClick={() => {
+                      setUrlInput(`https://www.youtube.com/watch?v=${v.videoId}`);
+                      runGeneration(v.videoId, v.title);
+                    }}
+                    className="text-left bg-white rounded-2xl border border-[#683B2B]/15 overflow-hidden hover:border-[#683B2B] transition-all group disabled:opacity-60"
+                  >
+                    <div className="aspect-video overflow-hidden bg-[#FAF6F2] relative">
+                      <img
+                        src={v.thumbnail}
+                        alt={v.title}
+                        className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
+                      />
+                      <span className="absolute bottom-2 right-2 px-2.5 py-1 rounded-lg bg-[#3D1F0F]/90 text-white text-[11px] font-semibold flex items-center gap-1">
+                        <Sparkles className="w-3 h-3 text-[#B08401]" />
+                        Visualize
+                      </span>
+                    </div>
+                    <div className="p-3.5">
+                      <h4 className="text-sm font-semibold text-[#3D1F0F] line-clamp-2">
+                        {v.title}
+                      </h4>
+                    </div>
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
 
           {/* Active Interactive Workspace */}
           {active && (

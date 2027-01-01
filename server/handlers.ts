@@ -253,7 +253,14 @@ export async function handleChannelRequest(body: { channelInput?: string }) {
   }
 }
 
-const MODEL_CANDIDATES = ['gemini-2.5-flash', 'gemini-2.5-flash-lite', 'gemini-flash-latest'];
+const MODEL_CANDIDATES = [
+  'gemini-2.5-flash-lite',
+  'gemini-2.5-flash',
+  'gemini-3-flash-preview',
+  'gemini-3.1-flash-lite-preview',
+  'gemini-flash-latest',
+  'gemma-4-31b-it',
+];
 
 async function generateWithFallback(
   apiKey: string,
@@ -264,19 +271,31 @@ async function generateWithFallback(
   let lastError: unknown;
 
   for (const modelName of MODEL_CANDIDATES) {
-    try {
-      const model = genAI.getGenerativeModel({
-        model: modelName,
-        ...(jsonMode ? { generationConfig: { responseMimeType: 'application/json' } } : {}),
-      });
-      const result = await model.generateContent(prompt);
-      const text = result.response.text();
-      if (text) return text;
-    } catch (err) {
-      lastError = err;
+    const supportsJsonMime = jsonMode && !modelName.startsWith('gemma-');
+    for (let attempt = 0; attempt < 2; attempt++) {
+      try {
+        const model = genAI.getGenerativeModel({
+          model: modelName,
+          ...(supportsJsonMime
+            ? { generationConfig: { responseMimeType: 'application/json' } }
+            : {}),
+        });
+        const result = await model.generateContent(prompt);
+        const text = result.response.text();
+        if (text) return text;
+      } catch (err) {
+        lastError = err;
+        const msg = err instanceof Error ? err.message : '';
+        const isTransient = msg.includes('503') || msg.includes('429') || msg.includes('high demand');
+        if (isTransient && attempt === 0) {
+          await new Promise((r) => setTimeout(r, 800));
+          continue;
+        }
+        break;
+      }
     }
   }
-  throw lastError instanceof Error ? lastError : new Error('All Gemini models failed');
+  throw lastError instanceof Error ? lastError : new Error('All Gemini models are busy. Please try again in a moment.');
 }
 
 export async function handleGenerateRequest(
