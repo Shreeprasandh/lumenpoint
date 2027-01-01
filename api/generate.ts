@@ -11,7 +11,9 @@ export default async function handler(
   }
   const rl = checkRateLimit(getClientIp(req), 'generate', 10);
   if (!rl.allowed) {
-    res.status(429).json({ error: `Rate limit exceeded. Try again in ${rl.retryAfterSec}s.` });
+    res.status(429).json({
+      error: `Too many people are using Lumen Point right now. Please try again in ${Math.max(1, Math.ceil((rl.retryAfterSec || 60) / 60))} minute(s).`,
+    });
     return;
   }
   const apiKey = process.env.GEMINI_API_KEY || process.env.VITE_GEMINI_API_KEY;

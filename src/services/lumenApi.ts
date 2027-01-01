@@ -31,9 +31,25 @@ async function postJson<T>(url: string, payload: unknown): Promise<T> {
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(payload),
   });
-  const data = await res.json();
+
+  let data: unknown = null;
+  try {
+    data = await res.json();
+  } catch {
+    if (res.status === 429 || res.status === 503) {
+      throw new Error('Too many people are using Lumen Point right now. Please try again in a few minutes.');
+    }
+    throw new Error('Our servers are temporarily busy. Please try again in a moment.');
+  }
+
   if (!res.ok) {
-    throw new Error((data as { error?: string }).error || `Request failed (${res.status})`);
+    if (res.status === 429 || res.status === 503) {
+      throw new Error(
+        (data as { error?: string })?.error ||
+          'Too many people are using Lumen Point right now. Please try again in a few minutes.'
+      );
+    }
+    throw new Error((data as { error?: string })?.error || `Request failed (${res.status})`);
   }
   return data as T;
 }

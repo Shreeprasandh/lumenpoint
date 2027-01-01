@@ -348,7 +348,28 @@ async function generateWithFallback(
       }
     }
   }
-  throw lastError instanceof Error ? lastError : new Error('All Gemini models are busy. Please try again in a moment.');
+  throw lastError instanceof Error ? lastError : new Error('HIGH_DEMAND');
+}
+
+function toFriendlyAiError(err: unknown): { status: number; message: string } {
+  const msg = err instanceof Error ? err.message : '';
+  if (
+    msg.includes('503') ||
+    msg.includes('429') ||
+    msg.includes('high demand') ||
+    msg.includes('quota') ||
+    msg.includes('RESOURCE_EXHAUSTED') ||
+    msg.includes('HIGH_DEMAND')
+  ) {
+    return {
+      status: 503,
+      message: 'Too many people are using Lumen Point right now. Please try again in a few minutes.',
+    };
+  }
+  return {
+    status: 502,
+    message: 'Something went wrong while generating your study pack. Please try again in a moment.',
+  };
 }
 
 export async function handleGenerateRequest(
@@ -404,10 +425,8 @@ Learner Question: ${question}`;
       const answer = await generateWithFallback(apiKey, prompt, false);
       return { status: 200, data: { answer } };
     } catch (err) {
-      return {
-        status: 502,
-        data: { error: err instanceof Error ? err.message : 'AI chat failed' },
-      };
+      const friendly = toFriendlyAiError(err);
+      return { status: friendly.status, data: { error: friendly.message } };
     }
   }
 
@@ -463,9 +482,7 @@ Rules:
     const parsed = JSON.parse(jsonMatch[0]) as StudyPackPayload;
     return { status: 200, data: parsed };
   } catch (err) {
-    return {
-      status: 502,
-      data: { error: err instanceof Error ? err.message : 'Failed to generate study pack' },
-    };
+    const friendly = toFriendlyAiError(err);
+    return { status: friendly.status, data: { error: friendly.message } };
   }
 }

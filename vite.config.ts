@@ -65,17 +65,17 @@ function lumenApiPlugin(geminiApiKey: string | undefined): Plugin {
             const rl = checkRateLimit(ip, 'transcript', 20);
             result = rl.allowed
               ? await handleTranscriptRequest(body)
-              : { status: 429, data: { error: `Rate limit exceeded. Try again in ${rl.retryAfterSec}s.` } };
+              : { status: 429, data: { error: 'Too many requests right now. Please wait a minute or two and try again.' } };
           } else if (req.url === '/api/channel') {
             const rl = checkRateLimit(ip, 'channel', 20);
             result = rl.allowed
               ? await handleChannelRequest(body)
-              : { status: 429, data: { error: `Rate limit exceeded. Try again in ${rl.retryAfterSec}s.` } };
+              : { status: 429, data: { error: 'Too many requests right now. Please wait a minute or two and try again.' } };
           } else if (req.url === '/api/generate') {
             const rl = checkRateLimit(ip, 'generate', 10);
             result = rl.allowed
               ? await handleGenerateRequest(body, geminiApiKey)
-              : { status: 429, data: { error: `Rate limit exceeded. Try again in ${rl.retryAfterSec}s.` } };
+              : { status: 429, data: { error: 'Too many people are using Lumen Point right now. Please try again in a few minutes.' } };
           } else {
             res.statusCode = 404;
             res.setHeader('Content-Type', 'application/json');

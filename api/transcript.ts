@@ -11,7 +11,9 @@ export default async function handler(
   }
   const rl = checkRateLimit(getClientIp(req), 'transcript', 20);
   if (!rl.allowed) {
-    res.status(429).json({ error: `Rate limit exceeded. Try again in ${rl.retryAfterSec}s.` });
+    res.status(429).json({
+      error: 'Too many requests right now. Please wait a minute or two and try again.',
+    });
     return;
   }
   const result = await handleTranscriptRequest(req.body || {});
