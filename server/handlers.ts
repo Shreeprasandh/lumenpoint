@@ -331,7 +331,12 @@ export async function handleGenerateRequest(
       .map((m) => `${m.role === 'user' ? 'Learner' : 'Tutor'}: ${m.content}`)
       .join('\n');
 
-    const prompt = `You are Lumen Point's Socratic learning tutor. Answer the learner's question using ONLY the video/study transcript below. Be concise, clear, and practical. If something isn't covered in the transcript, say so honestly.
+    const prompt = `You are Lumen Point's human-sounding learning tutor. Answer the learner's question using ONLY the video/study transcript below.
+
+Style rules (CRITICAL):
+- Write in natural, clear, conversational English — like a sharp, friendly mentor explaining over coffee.
+- NEVER use markdown asterisks (* or **) or bullet symbols (*). Use plain, well-formed sentences and short paragraphs. If listing items, use simple numbered lines (1., 2., 3.) with plain text.
+- Be concise, accurate, and honest if something isn't covered in the transcript.
 
 Video Title: "${title}"
 Transcript:
@@ -388,10 +393,12 @@ Return ONLY valid JSON matching this exact TypeScript shape:
 }
 
 Rules:
-- Create 8 to 12 mindmap nodes: 1 "core" node ("root"), 3-4 "concept" nodes connected to "root", and 4-7 "detail" or "example" nodes connected to the concepts.
+- Create 12 to 16 rich mindmap nodes: 1 "core" node ("root"), 4-5 "concept" nodes connected to "root", and 7-10 "detail" or "example" nodes connected to the concepts so the map captures real depth and nuance.
 - Every node id must be unique and referenced accurately in edges.
-- Keep node labels short (2-5 words) so they fit cleanly inside visual cards.
-- Create 4 conceptFlow steps and 3 quiz questions.`;
+- Keep node labels crisp (2-5 words) so they fit cleanly inside visual cards, and write thorough 1-2 sentence summaries for every node.
+- Create 4 to 5 conceptFlow steps showing how ideas build on each other.
+- Create 5 to 6 high-signal quiz questions covering the most important concepts, trade-offs, and core arguments from the video (no trivial questions).
+- Write all text in natural, clean, human-readable prose without any markdown asterisks (* or **).`;
 
   try {
     const raw = await generateWithFallback(apiKey, structuredPrompt, true);

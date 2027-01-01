@@ -27,6 +27,15 @@ interface StudyWorkspaceProps {
 
 type DockTab = 'mindmap' | 'breakdown' | 'quiz' | 'chat';
 
+function cleanTutorText(raw: string): string {
+  return raw
+    .replace(/\*\*(.*?)\*\*/g, '$1')
+    .replace(/\*(.*?)\*/g, '$1')
+    .replace(/^\s*\*\s+/gm, '• ')
+    .replace(/\*/g, '')
+    .trim();
+}
+
 const StudyWorkspace: React.FC<StudyWorkspaceProps> = ({
   videoId,
   title,
@@ -327,13 +336,13 @@ const StudyWorkspace: React.FC<StudyWorkspaceProps> = ({
                       className={`flex ${m.role === 'user' ? 'justify-end' : 'justify-start'}`}
                     >
                       <div
-                        className={`max-w-[85%] rounded-2xl px-4 py-2.5 text-sm leading-relaxed ${
+                        className={`max-w-[85%] rounded-2xl px-4 py-3 text-sm leading-relaxed whitespace-pre-line ${
                           m.role === 'user'
                             ? 'bg-[#683B2B] text-white'
                             : 'bg-[#FAF6F2] text-[#3D1F0F] border border-[#683B2B]/15'
                         }`}
                       >
-                        {m.content}
+                        {m.role === 'assistant' ? cleanTutorText(m.content) : m.content}
                       </div>
                     </div>
                   ))}

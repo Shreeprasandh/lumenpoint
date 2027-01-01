@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   BookOpen,
   FileText,
@@ -110,6 +110,8 @@ const Learn: React.FC = () => {
   const [statusMsg, setStatusMsg] = useState('');
   const [errorMsg, setErrorMsg] = useState('');
   const [loading, setLoading] = useState(false);
+  const [loadingVideoId, setLoadingVideoId] = useState<string | null>(null);
+  const workspaceRef = useRef<HTMLDivElement>(null);
 
   const [active, setActive] = useState<ActiveSession | null>(DEFAULT_ACTIVE_PACK);
   const [savedPacks, setSavedPacks] = useState<SavedStudyPack[]>([]);
@@ -139,12 +141,16 @@ const Learn: React.FC = () => {
       });
   }, []);
 
-  const runGeneration = async (input: string, titleOverride?: string) => {
+  const runGeneration = async (input: string, titleOverride?: string, cardVideoId?: string) => {
     if (!input && !manualText.trim()) return;
 
     setErrorMsg('');
     setStatusMsg('Extracting video metadata & transcript...');
     setLoading(true);
+    setLoadingVideoId(cardVideoId || null);
+    setTimeout(() => {
+      workspaceRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }, 60);
 
     try {
       const tr = await fetchVideoTranscript(
@@ -159,10 +165,11 @@ const Learn: React.FC = () => {
         setStatusMsg('');
         setErrorMsg(tr.message || 'Auto-captions unavailable. Paste transcript or notes below.');
         setLoading(false);
+        setLoadingVideoId(null);
         return;
       }
 
-      setStatusMsg('Synthesizing interactive mindmap, breakdown & quiz...');
+      setStatusMsg('Synthesizing detailed mindmap, breakdown & quiz...');
       const pack = await generateStudyPack(tr.title, tr.transcript);
 
       setActive({
@@ -180,6 +187,7 @@ const Learn: React.FC = () => {
       setStatusMsg('');
     } finally {
       setLoading(false);
+      setLoadingVideoId(null);
     }
   };
 
@@ -386,52 +394,85 @@ const Learn: React.FC = () => {
                 </h3>
               </div>
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
-                {channelVideos.map((v) => (
-                  <button
-                    key={v.videoId}
-                    type="button"
-                    disabled={loading}
-                    onClick={() => {
-                      setUrlInput(`https://www.youtube.com/watch?v=${v.videoId}`);
-                      runGeneration(v.videoId, v.title);
-                    }}
-                    className="text-left bg-white rounded-2xl border border-[#683B2B]/15 overflow-hidden hover:border-[#683B2B] transition-all group disabled:opacity-60"
-                  >
-                    <div className="aspect-video overflow-hidden bg-[#FAF6F2] relative">
-                      <img
-                        src={v.thumbnail}
-                        alt={v.title}
-                        className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
-                      />
-                      <span className="absolute bottom-2 right-2 px-2.5 py-1 rounded-lg bg-[#3D1F0F]/90 text-white text-[11px] font-semibold flex items-center gap-1">
-                        <Sparkles className="w-3 h-3 text-[#B08401]" />
-                        Visualize
-                      </span>
-                    </div>
-                    <div className="p-3.5">
-                      <h4 className="text-sm font-semibold text-[#3D1F0F] line-clamp-2">
-                        {v.title}
-                      </h4>
-                    </div>
-                  </button>
-                ))}
+                {channelVideos.map((v) => {
+                  const isThisLoading = loading && loadingVideoId === v.videoId;
+                  return (
+                    <button
+                      key={v.videoId}
+                      type="button"
+                      disabled={loading}
+                      onClick={() => {
+                        setUrlInput(`https://www.youtube.com/watch?v=${v.videoId}`);
+                        runGeneration(v.videoId, v.title, v.videoId);
+                      }}
+                      className={`text-left bg-white rounded-2xl border overflow-hidden transition-all group ${
+                        isThisLoading
+                          ? 'border-[#B08401] ring-2 ring-[#B08401]/30'
+                          : 'border-[#683B2B]/15 hover:border-[#683B2B] disabled:opacity-60'
+                      }`}
+                    >
+                      <div className="aspect-video overflow-hidden bg-[#FAF6F2] relative">
+                        <img
+                          src={v.thumbnail}
+                          alt={v.title}
+                          className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
+                        />
+                        <span className="absolute bottom-2 right-2 px-2.5 py-1 rounded-lg bg-[#3D1F0F]/90 text-white text-[11px] font-semibold flex items-center gap-1.5">
+                          {isThisLoading ? (
+                            <>
+                              <Loader2 className="w-3 h-3 text-[#B08401] animate-spin" />
+                              Visualizing...
+                            </>
+                          ) : (
+                            <>
+                              <Sparkles className="w-3 h-3 text-[#B08401]" />
+                              Visualize
+                            </>
+                          )}
+                        </span>
+                      </div>
+                      <div className="p-3.5">
+                        <h4 className="text-sm font-semibold text-[#3D1F0F] line-clamp-2">
+                          {v.title}
+                        </h4>
+                      </div>
+                    </button>
+                  );
+                })}
               </div>
             </div>
           )}
 
           {/* Active Interactive Workspace */}
-          {active && (
-            <StudyWorkspace
-              key={active.videoId + active.title}
-              videoId={active.videoId}
-              title={active.title}
-              author={active.author}
-              transcript={active.transcript}
-              pack={active.pack}
-              isSaved={active.isSaved}
-              onSave={handleSaveActive}
-            />
-          )}
+          <div ref={workspaceRef} className="relative scroll-mt-24">
+            {loading && (
+              <div className="mb-4 px-5 py-4 rounded-2xl bg-[#3D1F0F] text-[#FAF6F2] flex items-center gap-3 shadow-md">
+                <Loader2 className="w-5 h-5 text-[#B08401] animate-spin shrink-0" />
+                <div>
+                  <div className="text-sm font-semibold">
+                    {statusMsg || 'Building your interactive study workspace...'}
+                  </div>
+                  <div className="text-xs text-[#FAF6F2]/75">
+                    Extracting transcript, mapping key concepts, and generating quiz questions.
+                  </div>
+                </div>
+              </div>
+            )}
+            {active && (
+              <div className={loading ? 'opacity-50 pointer-events-none transition-opacity' : ''}>
+                <StudyWorkspace
+                  key={active.videoId + active.title}
+                  videoId={active.videoId}
+                  title={active.title}
+                  author={active.author}
+                  transcript={active.transcript}
+                  pack={active.pack}
+                  isSaved={active.isSaved}
+                  onSave={handleSaveActive}
+                />
+              </div>
+            )}
+          </div>
 
           {/* Saved Study Library */}
           {savedPacks.length > 0 && (

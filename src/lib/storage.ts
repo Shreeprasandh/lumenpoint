@@ -71,7 +71,9 @@ export async function signInCreator(email: string, password: string, isSignUp: b
 
     if (res.error) return { user: null, error: res.error.message };
     const u = res.data.user;
-    if (!u) return { user: null, error: 'Check your email to confirm your account.' };
+    if (!u || (isSignUp && !res.data.session)) {
+      return { user: null, error: 'Account created — check your email to confirm your account before signing in.' };
+    }
     return {
       user: {
         id: u.id,
