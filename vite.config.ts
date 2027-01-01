@@ -2,15 +2,26 @@ import { defineConfig, loadEnv, type Plugin } from 'vite';
 import react from '@vitejs/plugin-react';
 import type { IncomingMessage } from 'http';
 import {
+  checkRateLimit,
+  getClientIp,
   handleChannelRequest,
   handleGenerateRequest,
   handleTranscriptRequest,
 } from './server/handlers';
 
+const MAX_BODY_BYTES = 150 * 1024;
+
 function readJsonBody(req: IncomingMessage): Promise<Record<string, unknown>> {
   return new Promise((resolve, reject) => {
     let raw = '';
-    req.on('data', (chunk) => {
+    let size = 0;
+    req.on('data', (chunk: Buffer | string) => {
+      size += typeof chunk === 'string' ? Buffer.byteLength(chunk) : chunk.length;
+      if (size > MAX_BODY_BYTES) {
+        reject(new Error('Request body too large'));
+        req.destroy();
+        return;
+      }
       raw += chunk;
     });
     req.on('end', () => {
@@ -47,14 +58,24 @@ function lumenApiPlugin(geminiApiKey: string | undefined): Plugin {
 
         try {
           const body = await readJsonBody(req);
+          const ip = getClientIp(req);
           let result: { status: number; data: unknown };
 
           if (req.url === '/api/transcript') {
-            result = await handleTranscriptRequest(body);
+            const rl = checkRateLimit(ip, 'transcript', 20);
+            result = rl.allowed
+              ? await handleTranscriptRequest(body)
+              : { status: 429, data: { error: `Rate limit exceeded. Try again in ${rl.retryAfterSec}s.` } };
           } else if (req.url === '/api/channel') {
-            result = await handleChannelRequest(body);
+            const rl = checkRateLimit(ip, 'channel', 20);
+            result = rl.allowed
+              ? await handleChannelRequest(body)
+              : { status: 429, data: { error: `Rate limit exceeded. Try again in ${rl.retryAfterSec}s.` } };
           } else if (req.url === '/api/generate') {
-            result = await handleGenerateRequest(body, geminiApiKey);
+            const rl = checkRateLimit(ip, 'generate', 10);
+            result = rl.allowed
+              ? await handleGenerateRequest(body, geminiApiKey)
+              : { status: 429, data: { error: `Rate limit exceeded. Try again in ${rl.retryAfterSec}s.` } };
           } else {
             res.statusCode = 404;
             res.setHeader('Content-Type', 'application/json');

@@ -132,21 +132,28 @@ export async function saveStudyPack(input: Omit<SavedStudyPack, 'id' | 'createdA
   if (supabase) {
     const user = await getCurrentUser();
     if (user) {
-      const { data, error } = await supabase
+      const { data: existingRow } = await supabase
         .from('study_packs')
-        .insert({
-          user_id: user.id,
-          channel_id: input.channelId || null,
-          video_id: input.videoId,
-          title: input.title,
-          author: input.author,
-          thumbnail: input.thumbnail,
-          transcript: input.transcript,
-          pack_json: input.pack,
-          is_published: input.isPublished,
-        })
-        .select()
-        .single();
+        .select('id')
+        .eq('user_id', user.id)
+        .eq('video_id', input.videoId)
+        .maybeSingle();
+
+      const payload = {
+        user_id: user.id,
+        channel_id: input.channelId || null,
+        video_id: input.videoId,
+        title: input.title,
+        author: input.author,
+        thumbnail: input.thumbnail,
+        transcript: input.transcript,
+        pack_json: input.pack,
+        is_published: input.isPublished,
+      };
+
+      const { data, error } = existingRow?.id
+        ? await supabase.from('study_packs').update(payload).eq('id', existingRow.id).select().single()
+        : await supabase.from('study_packs').insert(payload).select().single();
 
       if (!error && data) {
         return { ...input, id: data.id as string, createdAt: data.created_at as string };
@@ -167,7 +174,10 @@ export async function saveStudyPack(input: Omit<SavedStudyPack, 'id' | 'createdA
 
 export async function deleteStudyPack(id: string): Promise<void> {
   if (supabase) {
-    await supabase.from('study_packs').delete().eq('id', id);
+    const { error } = await supabase.from('study_packs').delete().eq('id', id);
+    if (error) {
+      throw new Error(error.message);
+    }
   }
   const existing = readJson<SavedStudyPack[]>(LS_PACKS_KEY, []);
   localStorage.setItem(LS_PACKS_KEY, JSON.stringify(existing.filter((p) => p.id !== id)));

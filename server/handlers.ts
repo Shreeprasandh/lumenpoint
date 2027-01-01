@@ -1,5 +1,38 @@
+import type { IncomingMessage } from 'http';
 import { GoogleGenerativeAI } from '@google/generative-ai';
 import { YoutubeTranscript } from 'youtube-transcript';
+
+const rateBuckets = new Map<string, number[]>();
+
+export function getClientIp(req: IncomingMessage): string {
+  const fwd = req.headers['x-forwarded-for'];
+  if (typeof fwd === 'string' && fwd.trim()) {
+    return fwd.split(',')[0].trim();
+  }
+  return req.socket?.remoteAddress || 'unknown';
+}
+
+export function checkRateLimit(
+  ip: string,
+  bucket: 'generate' | 'transcript' | 'channel',
+  maxRequests: number,
+  windowMs: number = 60_000
+): { allowed: boolean; retryAfterSec?: number } {
+  const key = `${bucket}:${ip}`;
+  const now = Date.now();
+  const recent = (rateBuckets.get(key) || []).filter((ts) => now - ts < windowMs);
+
+  if (recent.length >= maxRequests) {
+    const oldest = recent[0];
+    const retryAfterSec = Math.max(1, Math.ceil((windowMs - (now - oldest)) / 1000));
+    rateBuckets.set(key, recent);
+    return { allowed: false, retryAfterSec };
+  }
+
+  recent.push(now);
+  rateBuckets.set(key, recent);
+  return { allowed: true };
+}
 
 export interface MindmapNodeData {
   id: string;
@@ -62,7 +95,8 @@ export function extractVideoId(input: string): string | null {
 async function fetchOEmbed(videoId: string) {
   try {
     const res = await fetch(
-      `https://www.youtube.com/oembed?url=https://www.youtube.com/watch?v=${videoId}&format=json`
+      `https://www.youtube.com/oembed?url=https://www.youtube.com/watch?v=${videoId}&format=json`,
+      { signal: AbortSignal.timeout(8000) }
     );
     if (!res.ok) return null;
     const data = (await res.json()) as { title?: string; author_name?: string; thumbnail_url?: string };
@@ -164,6 +198,8 @@ export async function handleTranscriptRequest(body: {
   }
 }
 
+const ALLOWED_YT_HOSTS = new Set(['youtube.com', 'www.youtube.com', 'm.youtube.com']);
+
 async function resolveChannelId(input: string): Promise<string | null> {
   const trimmed = input.trim();
   if (/^UC[a-zA-Z0-9_-]{20,}$/.test(trimmed)) return trimmed;
@@ -171,15 +207,30 @@ async function resolveChannelId(input: string): Promise<string | null> {
   const channelMatch = trimmed.match(/youtube\.com\/channel\/(UC[a-zA-Z0-9_-]+)/);
   if (channelMatch) return channelMatch[1];
 
-  let targetUrl = trimmed;
+  let targetUrl: string;
   if (trimmed.startsWith('@')) {
     targetUrl = `https://www.youtube.com/${trimmed}`;
-  } else if (!trimmed.startsWith('http')) {
+  } else if (!trimmed.startsWith('http://') && !trimmed.startsWith('https://')) {
     targetUrl = `https://www.youtube.com/@${trimmed.replace(/^@/, '')}`;
+  } else {
+    targetUrl = trimmed;
+  }
+
+  let parsedUrl: URL;
+  try {
+    parsedUrl = new URL(targetUrl);
+  } catch {
+    return null;
+  }
+
+  // Prevent SSRF: allow only public HTTPS YouTube hosts
+  if (parsedUrl.protocol !== 'https:' || !ALLOWED_YT_HOSTS.has(parsedUrl.hostname.toLowerCase())) {
+    return null;
   }
 
   try {
-    const res = await fetch(targetUrl, {
+    const res = await fetch(parsedUrl.toString(), {
+      signal: AbortSignal.timeout(8000),
       headers: {
         'User-Agent': 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36',
       },
@@ -220,7 +271,9 @@ export async function handleChannelRequest(body: { channelInput?: string }) {
   }
 
   try {
-    const feedRes = await fetch(`https://www.youtube.com/feeds/videos.xml?channel_id=${channelId}`);
+    const feedRes = await fetch(`https://www.youtube.com/feeds/videos.xml?channel_id=${channelId}`, {
+      signal: AbortSignal.timeout(8000),
+    });
     if (!feedRes.ok) {
       return { status: 502, data: { error: `YouTube RSS feed returned ${feedRes.status}` } };
     }
@@ -402,8 +455,12 @@ Rules:
 
   try {
     const raw = await generateWithFallback(apiKey, structuredPrompt, true);
-    const cleaned = raw.replace(/^```json\s*/i, '').replace(/```\s*$/, '').trim();
-    const parsed = JSON.parse(cleaned) as StudyPackPayload;
+    const stripped = raw.replace(/^```json\s*/i, '').replace(/```\s*$/, '').trim();
+    const jsonMatch = stripped.match(/\{[\s\S]*\}/);
+    if (!jsonMatch) {
+      throw new Error('AI response did not contain valid JSON');
+    }
+    const parsed = JSON.parse(jsonMatch[0]) as StudyPackPayload;
     return { status: 200, data: parsed };
   } catch (err) {
     return {
