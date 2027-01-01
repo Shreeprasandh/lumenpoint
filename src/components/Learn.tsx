@@ -1,441 +1,390 @@
-import React, { useState, useEffect } from 'react';
-import { motion, AnimatePresence } from 'framer-motion';
-import { Play, Map, Image as ImageIcon, Send, X, Grid3X3, Download } from 'lucide-react';
-import { fetchRecentVideos, fetchAllVideos, getAssetPath, checkAPIQuota } from '../services/youtube';
-import { generateAIResponse, getInitialSuggestions } from '../services/ai';
+import React, { useEffect, useState } from 'react';
+import {
+  BookOpen,
+  FileText,
+  Loader2,
+  Sparkles,
+  Trash2,
+  Youtube,
+} from 'lucide-react';
+import type { StudyPackPayload } from '../../server/handlers';
+import {
+  type SavedStudyPack,
+  deleteStudyPack,
+  listSavedPacks,
+  saveStudyPack,
+} from '../lib/storage';
+import { fetchVideoTranscript, generateStudyPack } from '../services/lumenApi';
+import CreatorStudio from './CreatorStudio';
+import StudyWorkspace from './StudyWorkspace';
 
-interface VideoCard {
-  id: string;
-  title: string;
-  thumbnail: string;
-  duration: string;
+type StudioMode = 'learner' | 'creator';
+
+interface ActiveSession {
   videoId: string;
-  publishedAt: string;
+  title: string;
+  author: string;
+  thumbnail: string;
+  transcript: string;
+  pack: StudyPackPayload;
+  isSaved: boolean;
 }
 
-const Learn: React.FC = () => {
-  const [videos, setVideos] = useState<VideoCard[]>([]);
-  const [allVideos, setAllVideos] = useState<VideoCard[]>([]);
-  const [selectedVideo, setSelectedVideo] = useState<VideoCard | null>(null);
-  const [activeTab, setActiveTab] = useState<'visuals' | 'ai'>('visuals');
-  const [chatMessages, setChatMessages] = useState<Array<{ type: 'user' | 'ai' | 'suggestion'; text: string; isClickable?: boolean }>>([]);
-  const [chatInput, setChatInput] = useState('');
-  const [lightboxImage, setLightboxImage] = useState<string | null>(null);
-  const [showAllVideos, setShowAllVideos] = useState(false);
-  const [loading, setLoading] = useState(true);
+const DEMO_NOTES = {
+  title: 'F1 2026 Power Unit Rules: The 50/50 Split Explained',
+  author: 'Lumen Point Sample',
+  text: `Formula 1's 2026 regulations completely reshape the power unit around a 50/50 split between the internal combustion engine (ICE) and electrical power. The complex MGU-H is removed to lower costs and attract new manufacturers, while the MGU-K electrical output triples from 120kW to 350kW. Because electrical energy is deployed so aggressively, thermal management and energy harvesting under braking become decisive. Teams must balance battery depletion on long straights with regeneration in heavy braking zones, alongside 100% sustainable synthetic fuels.`,
+};
 
+const Learn: React.FC = () => {
+  const [mode, setMode] = useState<StudioMode>('learner');
+  const [urlInput, setUrlInput] = useState('');
+  const [showPasteBox, setShowPasteBox] = useState(false);
+  const [manualTitle, setManualTitle] = useState('');
+  const [manualText, setManualText] = useState('');
+  const [statusMsg, setStatusMsg] = useState('');
+  const [errorMsg, setErrorMsg] = useState('');
+  const [loading, setLoading] = useState(false);
+
+  const [active, setActive] = useState<ActiveSession | null>(null);
+  const [savedPacks, setSavedPacks] = useState<SavedStudyPack[]>([]);
 
   useEffect(() => {
-    const loadVideos = async () => {
-      try {
-        // First check if API quota is available
-        const quotaAvailable = await checkAPIQuota();
-        if (!quotaAvailable) {
-          setLoading(false);
-          return;
-        }
-
-        const recentVideos = await fetchRecentVideos();
-        // Check if quota exceeded (special marker returned)
-        if (recentVideos.length === 1 && recentVideos[0].id === 'quota_exceeded') {
-          setVideos([]);
-        } else {
-          setVideos(recentVideos);
-        }
-        setLoading(false);
-      } catch (error) {
-        console.error('Error loading videos:', error);
-        setLoading(false);
+    listSavedPacks().then((packs) => {
+      setSavedPacks(packs);
+      if (packs.length > 0 && !active) {
+        const first = packs[0];
+        setActive({
+          videoId: first.videoId,
+          title: first.title,
+          author: first.author,
+          thumbnail: first.thumbnail,
+          transcript: first.transcript,
+          pack: first.pack,
+          isSaved: true,
+        });
       }
-    };
-
-    loadVideos();
+    });
   }, []);
 
-  useEffect(() => {
-    if (selectedVideo) {
-      // Load initial AI suggestions when a video is selected
-      const suggestions = getInitialSuggestions(selectedVideo.title);
-      const formattedSuggestions = suggestions.map(suggestion => ({
-        type: 'suggestion' as const,
-        text: suggestion,
-        isClickable: true
-      }));
-      setChatMessages(formattedSuggestions);
-    }
-  }, [selectedVideo]);
+  const handleGenerateFromUrl = async (e?: React.FormEvent) => {
+    e?.preventDefault();
+    const input = urlInput.trim();
+    if (!input && !manualText.trim()) return;
 
-  const handleViewAllVideos = async () => {
-    if (allVideos.length === 0) {
-      try {
-        const videos = await fetchAllVideos();
-        setAllVideos(videos);
-      } catch (error) {
-        console.error('Error loading all videos:', error);
+    setErrorMsg('');
+    setStatusMsg('Extracting video metadata & transcript...');
+    setLoading(true);
+
+    try {
+      const tr = await fetchVideoTranscript(
+        input,
+        showPasteBox ? manualText : undefined,
+        manualTitle || undefined
+      );
+
+      if (tr.needsManualTranscript && !manualText.trim()) {
+        setShowPasteBox(true);
+        setManualTitle(tr.title);
+        setStatusMsg('');
+        setErrorMsg(tr.message || 'Auto-captions unavailable. Paste transcript or notes below.');
+        setLoading(false);
+        return;
       }
-    }
-    setShowAllVideos(true);
-  };
 
-  const handleSendMessage = async () => {
-    if (chatInput.trim() && selectedVideo) {
-      const userMessage = { type: 'user' as const, text: chatInput };
-      setChatMessages(prev => [...prev, userMessage]);
-      setChatInput('');
+      setStatusMsg('Synthesizing interactive mindmap, breakdown & quiz...');
+      const pack = await generateStudyPack(tr.title, tr.transcript);
 
-      try {
-        const aiResponse = await generateAIResponse(chatInput, selectedVideo.title);
-        setChatMessages(prev => [...prev, { type: 'ai', text: aiResponse }]);
-      } catch (error) {
-        console.error('Error generating AI response:', error);
-        setChatMessages(prev => [...prev, { type: 'ai', text: 'Sorry, I encountered an error. Please try again.' }]);
-      }
-    }
-  };
-
-  const handleKeyPress = (e: React.KeyboardEvent) => {
-    if (e.key === 'Enter' && !e.shiftKey) {
-      e.preventDefault();
-      handleSendMessage();
+      setActive({
+        videoId: tr.videoId,
+        title: tr.title,
+        author: tr.author,
+        thumbnail: tr.thumbnail,
+        transcript: tr.transcript,
+        pack,
+        isSaved: false,
+      });
+      setStatusMsg('');
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Something went wrong.');
+      setStatusMsg('');
+    } finally {
+      setLoading(false);
     }
   };
 
-  const handleSuggestionClick = async (suggestionText: string) => {
-    if (selectedVideo) {
-      // Add the suggestion as a user message
-      const userMessage = { type: 'user' as const, text: suggestionText };
-      setChatMessages(prev => [...prev, userMessage]);
-
-      try {
-        const aiResponse = await generateAIResponse(suggestionText, selectedVideo.title);
-        setChatMessages(prev => [...prev, { type: 'ai', text: aiResponse }]);
-      } catch (error) {
-        console.error('Error generating AI response:', error);
-        setChatMessages(prev => [...prev, { type: 'ai', text: 'Sorry, I encountered an error. Please try again.' }]);
-      }
+  const handleRunDemo = async () => {
+    setErrorMsg('');
+    setLoading(true);
+    setStatusMsg('Generating sample interactive study pack...');
+    try {
+      const pack = await generateStudyPack(DEMO_NOTES.title, DEMO_NOTES.text);
+      setActive({
+        videoId: 'demo-f1-2026',
+        title: DEMO_NOTES.title,
+        author: DEMO_NOTES.author,
+        thumbnail: '',
+        transcript: DEMO_NOTES.text,
+        pack,
+        isSaved: false,
+      });
+      setStatusMsg('');
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Demo generation failed.');
+      setStatusMsg('');
+    } finally {
+      setLoading(false);
     }
   };
 
-  if (loading) {
-    return (
-      <motion.section
-        className="py-32 bg-[#FAF6F2]"
-        initial={{ opacity: 0, y: 40 }}
-        whileInView={{ opacity: 1, y: 0 }}
-        transition={{ duration: 0.8 }}
-        viewport={{ once: true }}
-      >
-        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 text-center">
-          <div className="text-[#683B2B]">Fetching videos from YouTube API...</div>
-          <div className="text-[#683B2B] text-sm opacity-70 mt-2">Loading latest content from our channel</div>
-        </div>
-      </motion.section>
-    );
-  }
+  const handleSaveActive = async () => {
+    if (!active) return;
+    const saved = await saveStudyPack({
+      videoId: active.videoId,
+      title: active.title,
+      author: active.author,
+      thumbnail: active.thumbnail,
+      transcript: active.transcript,
+      pack: active.pack,
+      isPublished: true,
+    });
+    setActive((prev) => (prev ? { ...prev, isSaved: true } : null));
+    setSavedPacks((prev) => [saved, ...prev.filter((p) => p.videoId !== saved.videoId)]);
+  };
 
-  if (videos.length === 0 && !loading) {
-    return (
-      <motion.section
-        className="py-32 bg-[#FAF6F2]"
-        initial={{ opacity: 0, y: 40 }}
-        whileInView={{ opacity: 1, y: 0 }}
-        transition={{ duration: 0.8 }}
-        viewport={{ once: true }}
-      >
-        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 text-center">
-          <div className="text-[#683B2B] mb-4">No Videos Available</div>
-          <div className="text-[#683B2B] text-sm opacity-70">Unable to load videos at this time. Please try again later.</div>
-        </div>
-      </motion.section>
-    );
-  }
+  const handleDeletePack = async (id: string) => {
+    await deleteStudyPack(id);
+    setSavedPacks((prev) => prev.filter((p) => p.id !== id));
+  };
 
   return (
-    <motion.section
-      className="py-32 bg-[#FAF6F2]"
-      initial={{ opacity: 0, y: 40 }}
-      whileInView={{ opacity: 1, y: 0 }}
-      transition={{ duration: 0.8 }}
-      viewport={{ once: true }}
-    >
-      <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
-        <h2 className="text-4xl md:text-5xl font-serif text-[#683B2B] mb-16 text-center">
-          Learn / Latest Points
-        </h2>
-
-        {/* Video Cards Row */}
-        <div className="mb-8">
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4 justify-items-center">
-            {videos.slice(0, 4).map((card) => (
-              <motion.div
-                key={card.id}
-                className="bg-[#DED1BD] rounded-xl p-4 cursor-pointer w-full max-w-[260px] shadow-sm"
-                whileHover={{ scale: 1.03 }}
-                onClick={() => setSelectedVideo(card)}
-              >
-                <div className="relative">
-                  <img
-                    src={card.thumbnail}
-                    alt={card.title}
-                    className="w-full h-32 object-cover rounded-lg mb-3"
-                  />
-                  <div className="absolute inset-0 bg-black bg-opacity-20 rounded-lg flex items-center justify-center">
-                    <Play className="text-white" size={48} />
-                  </div>
-                  <div className="absolute bottom-2 right-2 bg-black bg-opacity-70 text-white text-sm px-2 py-1 rounded">
-                    {card.duration}
-                  </div>
-                </div>
-                <h3 className="text-lg font-serif text-[#683B2B] line-clamp-1">{card.title}</h3>
-              </motion.div>
-            ))}
-          </div>
+    <div className="py-20 px-4 sm:px-6 lg:px-8 max-w-7xl mx-auto space-y-10">
+      {/* Section Header + Mode Switcher */}
+      <div className="flex flex-col md:flex-row md:items-end justify-between gap-6">
+        <div>
+          <span className="text-xs uppercase tracking-widest font-semibold text-[#B08401]">
+            Interactive Learning Engine
+          </span>
+          <h2 className="text-4xl md:text-5xl font-bold text-[#3D1F0F] mt-1 tracking-tight">
+            Lumen Studio
+          </h2>
+          <p className="text-[#683B2B]/80 mt-2 max-w-2xl text-sm md:text-base">
+            Paste any YouTube video or study notes to generate an interactive mindmap, concept
+            breakdown, quiz, and grounded AI tutor — or sign in as a Creator to visualize your
+            entire channel.
+          </p>
         </div>
 
-        {/* View All Button */}
-        <div className="text-center mb-16">
+        <div className="inline-flex p-1.5 rounded-2xl bg-[#F3ECE4] border border-[#683B2B]/15 self-start">
           <button
-            onClick={handleViewAllVideos}
-            className="inline-flex items-center gap-2 bg-[#683B2B] text-white px-4 py-2 rounded-lg hover:bg-[#B08401] transition-colors duration-300 font-medium"
+            onClick={() => setMode('learner')}
+            className={`px-5 py-2.5 rounded-xl text-sm font-semibold transition-all flex items-center gap-2 ${
+              mode === 'learner'
+                ? 'bg-[#683B2B] text-white shadow-sm'
+                : 'text-[#683B2B] hover:text-[#3D1F0F]'
+            }`}
           >
-            <Grid3X3 size={20} />
-            View All Videos
+            <BookOpen className="w-4 h-4" />
+            Learner Mode
+          </button>
+          <button
+            onClick={() => setMode('creator')}
+            className={`px-5 py-2.5 rounded-xl text-sm font-semibold transition-all flex items-center gap-2 ${
+              mode === 'creator'
+                ? 'bg-[#683B2B] text-white shadow-sm'
+                : 'text-[#683B2B] hover:text-[#3D1F0F]'
+            }`}
+          >
+            <Youtube className="w-4 h-4" />
+            Creator Studio
           </button>
         </div>
-
-        {/* Active Video Stage */}
-        <AnimatePresence>
-          {selectedVideo && (
-            <motion.div
-              className="grid grid-cols-1 lg:grid-cols-3 gap-8"
-              initial={{ opacity: 0, height: 0 }}
-              animate={{ opacity: 1, height: 'auto' }}
-              exit={{ opacity: 0, height: 0 }}
-              transition={{ duration: 0.5 }}
-            >
-              {/* Video Player */}
-              <div className="lg:col-span-2">
-                <div className="bg-[#DED1BD] rounded-xl p-4 shadow-lg">
-                  <div className="aspect-video">
-                    <iframe
-                      src={`https://www.youtube.com/embed/${selectedVideo.videoId}`}
-                      title={selectedVideo.title}
-                      className="w-full h-full rounded-lg"
-                      allowFullScreen
-                    />
-                  </div>
-                </div>
-              </div>
-
-              {/* Knowledge Dock */}
-              <div className="bg-white rounded-xl p-6 shadow-lg">
-                <div className="flex space-x-4 mb-6">
-                  <button
-                    className={`pb-2 font-medium uppercase text-sm tracking-wide ${
-                      activeTab === 'visuals'
-                        ? 'text-[#683B2B] border-b-2 border-[#683B2B]'
-                        : 'text-[#683B2B] opacity-60'
-                    }`}
-                    onClick={() => setActiveTab('visuals')}
-                  >
-                    Visuals
-                  </button>
-                  <button
-                    className={`pb-2 font-medium uppercase text-sm tracking-wide ${
-                      activeTab === 'ai'
-                        ? 'text-[#683B2B] border-b-2 border-[#683B2B]'
-                        : 'text-[#683B2B] opacity-60'
-                    }`}
-                    onClick={() => setActiveTab('ai')}
-                  >
-                    Ask AI
-                  </button>
-                </div>
-
-                {activeTab === 'visuals' && (
-                  <div className="space-y-4">
-                    <div className="flex items-center gap-2">
-                      <motion.div
-                        className="bg-[#DED1BD] p-4 rounded-lg cursor-pointer flex-1"
-                        whileHover={{ scale: 1.02 }}
-                        onClick={async () => {
-                          const mindmapPath = await getAssetPath('mindmap', selectedVideo.videoId);
-                          setLightboxImage(mindmapPath);
-                        }}
-                      >
-                        <Map className="mb-2" size={24} />
-                        <h4 className="font-serif text-[#683B2B]">Mind Map</h4>
-                      </motion.div>
-                      <button
-                        onClick={async () => {
-                          const mindmapPath = await getAssetPath('mindmap', selectedVideo.videoId);
-                          const link = document.createElement('a');
-                          link.href = mindmapPath;
-                          link.download = `mindmap-${selectedVideo.title}.png`;
-                          link.click();
-                        }}
-                        className="bg-[#683B2B] text-white p-3 rounded-lg hover:bg-[#B08401] transition-colors duration-300"
-                        title="Download Mind Map"
-                      >
-                        <Download size={20} />
-                      </button>
-                    </div>
-                    <div className="flex items-center gap-2">
-                      <motion.div
-                        className="bg-[#DED1BD] p-4 rounded-lg cursor-pointer flex-1"
-                        whileHover={{ scale: 1.02 }}
-                        onClick={async () => {
-                          const infographicPath = await getAssetPath('infographic', selectedVideo.videoId);
-                          setLightboxImage(infographicPath);
-                        }}
-                      >
-                        <ImageIcon className="mb-2" size={24} />
-                        <h4 className="font-serif text-[#683B2B]">Infographic</h4>
-                      </motion.div>
-                      <button
-                        onClick={async () => {
-                          const infographicPath = await getAssetPath('infographic', selectedVideo.videoId);
-                          const link = document.createElement('a');
-                          link.href = infographicPath;
-                          link.download = `infographic-${selectedVideo.title}.jpeg`;
-                          link.click();
-                        }}
-                        className="bg-[#683B2B] text-white p-3 rounded-lg hover:bg-[#B08401] transition-colors duration-300"
-                        title="Download Infographic"
-                      >
-                        <Download size={20} />
-                      </button>
-                    </div>
-                  </div>
-                )}
-
-                {activeTab === 'ai' && (
-                  <div className="flex flex-col h-96">
-                    <div className="flex-1 bg-[#FAF6F2] rounded-lg p-4 mb-4 overflow-y-auto shadow-inner">
-                      {chatMessages.map((msg, index) => (
-                        <div
-                          key={index}
-                          className={`mb-3 p-3 rounded-xl ${
-                            msg.type === 'user'
-                              ? 'bg-[#DED1BD] text-[#683B2B] ml-8'
-                              : msg.type === 'suggestion'
-                              ? 'bg-[#B08401] text-white mr-8 cursor-pointer hover:bg-[#8B6B00] transition-colors duration-200'
-                              : 'bg-white text-[#683B2B] mr-8 border border-[#B08401] shadow-sm'
-                          }`}
-                          onClick={msg.type === 'suggestion' ? () => handleSuggestionClick(msg.text) : undefined}
-                        >
-                          {msg.type === 'suggestion' ? `💡 ${msg.text}` : msg.text}
-                        </div>
-                      ))}
-                    </div>
-                    <div className="flex">
-                      <input
-                        type="text"
-                        value={chatInput}
-                        onChange={(e) => setChatInput(e.target.value)}
-                        onKeyPress={handleKeyPress}
-                        placeholder="Ask about this video..."
-                        className="flex-1 px-4 py-2 border-2 border-[#683B2B] rounded-l-lg focus:border-[#B08401] outline-none"
-                      />
-                      <button
-                        onClick={handleSendMessage}
-                        className="px-4 py-2 bg-[#683B2B] text-white rounded-r-lg hover:bg-[#B08401] transition-colors duration-300"
-                      >
-                        <Send size={20} />
-                      </button>
-                    </div>
-                  </div>
-                )}
-              </div>
-            </motion.div>
-          )}
-        </AnimatePresence>
-
-        {/* All Videos Modal */}
-        <AnimatePresence>
-          {showAllVideos && (
-            <motion.div
-              className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-50 p-4"
-              initial={{ opacity: 0 }}
-              animate={{ opacity: 1 }}
-              exit={{ opacity: 0 }}
-              onClick={() => setShowAllVideos(false)}
-            >
-              <motion.div
-                className="bg-white rounded-xl p-6 max-w-6xl w-full max-h-[80vh] overflow-y-auto"
-                initial={{ scale: 0.9, opacity: 0 }}
-                animate={{ scale: 1, opacity: 1 }}
-                exit={{ scale: 0.9, opacity: 0 }}
-                onClick={(e) => e.stopPropagation()}
-              >
-                <div className="flex justify-between items-center mb-6">
-                  <h3 className="text-2xl font-serif text-[#683B2B]">All Videos</h3>
-                  <button
-                    onClick={() => setShowAllVideos(false)}
-                    className="text-[#683B2B] hover:text-[#B08401]"
-                  >
-                    <X size={24} />
-                  </button>
-                </div>
-                <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
-                  {allVideos.map((video) => (
-                    <motion.div
-                      key={video.id}
-                      className="bg-[#DED1BD] rounded-lg p-4 cursor-pointer"
-                      whileHover={{ scale: 1.02 }}
-                      onClick={() => {
-                        setSelectedVideo(video);
-                        setShowAllVideos(false);
-                      }}
-                    >
-                      <img
-                        src={video.thumbnail}
-                        alt={video.title}
-                        className="w-full h-32 object-cover rounded mb-3"
-                      />
-                      <h4 className="font-serif text-[#683B2B] text-sm line-clamp-2">{video.title}</h4>
-                    </motion.div>
-                  ))}
-                </div>
-              </motion.div>
-            </motion.div>
-          )}
-        </AnimatePresence>
-
-        {/* Lightbox Modal */}
-        <AnimatePresence>
-          {lightboxImage && (
-            <motion.div
-              className="fixed inset-0 bg-black bg-opacity-70 flex items-center justify-center z-50"
-              initial={{ opacity: 0 }}
-              animate={{ opacity: 1 }}
-              exit={{ opacity: 0 }}
-              onClick={() => setLightboxImage(null)}
-            >
-              <motion.div
-                className="relative max-w-4xl max-h-full p-4"
-                initial={{ scale: 0.8 }}
-                animate={{ scale: 1 }}
-                exit={{ scale: 0.8 }}
-                onClick={(e) => e.stopPropagation()}
-              >
-                <img
-                  src={lightboxImage}
-                  alt="Visual content"
-                  className="w-full h-auto rounded-xl"
-                />
-                <button
-                  onClick={() => setLightboxImage(null)}
-                  className="absolute top-2 right-2 text-white bg-black bg-opacity-50 rounded-full p-2"
-                >
-                  <X size={24} />
-                </button>
-              </motion.div>
-            </motion.div>
-          )}
-        </AnimatePresence>
       </div>
-    </motion.section>
+
+      {mode === 'creator' ? (
+        <CreatorStudio
+          onPublishedPack={(pack) => {
+            setSavedPacks((prev) => [pack, ...prev.filter((p) => p.videoId !== pack.videoId)]);
+            setActive({
+              videoId: pack.videoId,
+              title: pack.title,
+              author: pack.author,
+              thumbnail: pack.thumbnail,
+              transcript: pack.transcript,
+              pack: pack.pack,
+              isSaved: true,
+            });
+            setMode('learner');
+          }}
+        />
+      ) : (
+        <div className="space-y-8">
+          {/* Learner Input Card */}
+          <form
+            onSubmit={handleGenerateFromUrl}
+            className="bg-white rounded-3xl border border-[#683B2B]/15 p-6 shadow-sm space-y-4"
+          >
+            <div className="flex flex-col md:flex-row gap-3">
+              <div className="flex-1 relative">
+                <Youtube className="w-5 h-5 text-[#683B2B]/50 absolute left-4 top-1/2 -translate-y-1/2" />
+                <input
+                  type="text"
+                  value={urlInput}
+                  onChange={(e) => setUrlInput(e.target.value)}
+                  placeholder="Paste any YouTube URL (e.g. https://www.youtube.com/watch?v=...) or Video ID"
+                  className="w-full pl-12 pr-4 py-3.5 rounded-2xl border border-[#683B2B]/20 bg-[#FAF6F2]/50 text-sm text-[#3D1F0F] focus:outline-none focus:border-[#683B2B]"
+                />
+              </div>
+              <button
+                type="submit"
+                disabled={loading || (!urlInput.trim() && !manualText.trim())}
+                className="px-7 py-3.5 rounded-2xl bg-[#683B2B] text-white text-sm font-semibold hover:bg-[#3D1F0F] disabled:opacity-50 transition-colors flex items-center justify-center gap-2 shrink-0"
+              >
+                {loading ? (
+                  <>
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                    Generating...
+                  </>
+                ) : (
+                  <>
+                    <Sparkles className="w-4 h-4 text-[#B08401]" />
+                    Generate Mindmap
+                  </>
+                )}
+              </button>
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-3 text-xs">
+              <div className="flex items-center gap-4">
+                <button
+                  type="button"
+                  onClick={() => setShowPasteBox(!showPasteBox)}
+                  className="inline-flex items-center gap-1.5 text-[#683B2B] hover:text-[#B08401] font-medium"
+                >
+                  <FileText className="w-3.5 h-3.5" />
+                  {showPasteBox ? 'Hide transcript/notes box' : 'Or paste transcript / study notes'}
+                </button>
+                <button
+                  type="button"
+                  onClick={handleRunDemo}
+                  disabled={loading}
+                  className="text-[#B08401] hover:underline font-semibold"
+                >
+                  Try instant sample (F1 2026)
+                </button>
+              </div>
+              {statusMsg && <span className="text-[#683B2B] font-medium">{statusMsg}</span>}
+            </div>
+
+            {showPasteBox && (
+              <div className="pt-2 space-y-3 border-t border-[#683B2B]/10">
+                <input
+                  type="text"
+                  value={manualTitle}
+                  onChange={(e) => setManualTitle(e.target.value)}
+                  placeholder="Topic or Video Title (optional)"
+                  className="w-full px-4 py-2.5 rounded-xl border border-[#683B2B]/20 text-sm focus:outline-none focus:border-[#683B2B]"
+                />
+                <textarea
+                  rows={4}
+                  value={manualText}
+                  onChange={(e) => setManualText(e.target.value)}
+                  placeholder="Paste transcript, lecture notes, or article text here..."
+                  className="w-full p-3.5 rounded-xl border border-[#683B2B]/20 text-sm focus:outline-none focus:border-[#683B2B]"
+                />
+              </div>
+            )}
+
+            {errorMsg && (
+              <div className="p-3 rounded-xl bg-red-50 border border-red-200 text-xs text-red-700">
+                {errorMsg}
+              </div>
+            )}
+          </form>
+
+          {/* Active Interactive Workspace */}
+          {active && (
+            <StudyWorkspace
+              key={active.videoId + active.title}
+              videoId={active.videoId}
+              title={active.title}
+              author={active.author}
+              transcript={active.transcript}
+              pack={active.pack}
+              isSaved={active.isSaved}
+              onSave={handleSaveActive}
+            />
+          )}
+
+          {/* Saved Study Library */}
+          {savedPacks.length > 0 && (
+            <div className="space-y-3">
+              <h3 className="text-sm font-semibold uppercase tracking-wider text-[#683B2B]/75">
+                Saved Study Library ({savedPacks.length})
+              </h3>
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+                {savedPacks.map((item) => (
+                  <div
+                    key={item.id}
+                    className="bg-white rounded-2xl border border-[#683B2B]/15 p-4 flex flex-col justify-between gap-3 hover:border-[#683B2B]/40 transition-colors"
+                  >
+                    <div
+                      className="cursor-pointer"
+                      onClick={() =>
+                        setActive({
+                          videoId: item.videoId,
+                          title: item.title,
+                          author: item.author,
+                          thumbnail: item.thumbnail,
+                          transcript: item.transcript,
+                          pack: item.pack,
+                          isSaved: true,
+                        })
+                      }
+                    >
+                      <div className="text-[11px] uppercase tracking-wider text-[#B08401] font-semibold">
+                        {item.author}
+                      </div>
+                      <h4 className="text-sm font-bold text-[#3D1F0F] line-clamp-2 mt-0.5">
+                        {item.title}
+                      </h4>
+                      <p className="text-xs text-[#683B2B]/75 line-clamp-2 mt-1">
+                        {item.pack.summary}
+                      </p>
+                    </div>
+                    <div className="flex items-center justify-between pt-2 border-t border-[#683B2B]/10">
+                      <button
+                        onClick={() =>
+                          setActive({
+                            videoId: item.videoId,
+                            title: item.title,
+                            author: item.author,
+                            thumbnail: item.thumbnail,
+                            transcript: item.transcript,
+                            pack: item.pack,
+                            isSaved: true,
+                          })
+                        }
+                        className="text-xs font-semibold text-[#683B2B] hover:text-[#B08401]"
+                      >
+                        Open Workspace →
+                      </button>
+                      <button
+                        onClick={() => handleDeletePack(item.id)}
+                        className="p-1.5 text-[#683B2B]/50 hover:text-red-600"
+                        title="Remove from library"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+    </div>
   );
 };
 
